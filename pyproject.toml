@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "grok-eval-mcp"
-version = "0.1.0"
+version = "0.2.0"
 description = "Zero-dependency Python CLI and stdio MCP server for evaluating prompts, JSON contracts, token usage, and latency against xAI's Grok API."
 readme = "README.md"
 license = { text = "MIT" }

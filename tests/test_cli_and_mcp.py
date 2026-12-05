@@ -83,7 +83,19 @@ def test_negative_cli_contract_violation_exits_nonzero(tmp_path: Path) -> None:
     assert exit_code == 1
 
 
-def test_mcp_full_stdio_roundtrip_all_four_tools() -> None:
+def test_mcp_full_stdio_roundtrip_all_five_tools(tmp_path: Path) -> None:
+    workspace = tmp_path / "ws"
+    (workspace / "examples").mkdir(parents=True)
+    for fname in ("coding_assistant_suite.json", "structured_extraction_suite.yaml"):
+        src = REPO_ROOT / "examples" / fname
+        (workspace / "examples" / fname).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+
+    # Save two valid report JSONs inside the workspace for diff_eval_runs
+    base_rep = workspace / "baseline.json"
+    cand_rep = workspace / "candidate.json"
+    assert cli_main(["run", str(workspace / "examples" / "coding_assistant_suite.json"), "--mock", "--stream", "--json-out", str(base_rep)]) == 0
+    assert cli_main(["run", str(workspace / "examples" / "coding_assistant_suite.json"), "--mock", "--stream", "--json-out", str(cand_rep)]) == 0
+
     requests = [
         json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
         json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
@@ -119,6 +131,7 @@ def test_mcp_full_stdio_roundtrip_all_four_tools() -> None:
                         "suite_path": "examples/coding_assistant_suite.json",
                         "mode": "mock",
                         "workers": 2,
+                        "stream": True,
                     },
                 },
             }
@@ -135,19 +148,36 @@ def test_mcp_full_stdio_roundtrip_all_four_tools() -> None:
                         "required_keys": ["severity", "count"],
                         "field_types": {"severity": "str", "count": "int"},
                         "enum_values": {"severity": ["P0", "P1"]},
+                        "max_ttft_ms": 100.0,
+                        "ttft_ms": 42.5,
+                    },
+                },
+            }
+        ),
+        json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 8,
+                "method": "tools/call",
+                "params": {
+                    "name": "diff_eval_runs",
+                    "arguments": {
+                        "baseline_path": "baseline.json",
+                        "candidate_path": "candidate.json",
                     },
                 },
             }
         ),
     ]
 
-    responses = _run_mcp_session(REPO_ROOT, requests)
-    # notifications/initialized emits no response -> 7 responses total
-    assert len(responses) == 7
+    responses = _run_mcp_session(workspace, requests)
+    # notifications/initialized emits no response -> 8 responses total
+    assert len(responses) == 8
 
     # 1. initialize
     assert responses[0]["id"] == 1
     assert responses[0]["result"]["serverInfo"]["name"] == "grok-eval-mcp"
+    assert responses[0]["result"]["serverInfo"]["version"] == "0.2.0"
 
     # 2. ping
     assert responses[1]["id"] == 2
@@ -160,6 +190,7 @@ def test_mcp_full_stdio_roundtrip_all_four_tools() -> None:
         "validate_eval_suite",
         "run_eval_suite",
         "check_json_contract",
+        "diff_eval_runs",
     ]
 
     # 4. list_eval_suites
@@ -172,15 +203,25 @@ def test_mcp_full_stdio_roundtrip_all_four_tools() -> None:
     assert val_data["valid"] is True
     assert val_data["case_count"] == 2
 
-    # 6. run_eval_suite
+    # 6. run_eval_suite (streaming)
     run_data = responses[5]["result"]["structuredContent"]
     assert run_data["summary"]["pass_rate"] == 1.0
+    assert run_data["summary"]["p50_ttft_ms"] is not None
+    assert run_data["summary"]["p95_ttft_ms"] is not None
     assert "# Evaluation Report:" in run_data["markdown"]
+    assert "TTFT (ms)" in run_data["markdown"]
 
     # 7. check_json_contract
     check_data = responses[6]["result"]["structuredContent"]
     assert check_data["passed"] is True
     assert check_data["parsed_json"] == {"severity": "P1", "count": 2}
+
+    # 8. diff_eval_runs
+    diff_data = responses[7]["result"]["structuredContent"]
+    assert responses[7]["result"]["isError"] is False
+    assert diff_data["diff"]["has_regression"] is False
+    assert diff_data["diff"]["pass_rate_delta"] == 0.0
+    assert "# Evaluation Diff Report:" in diff_data["markdown"]
 
 
 def test_negative_mcp_path_traversal_and_unknown_methods(tmp_path: Path) -> None:

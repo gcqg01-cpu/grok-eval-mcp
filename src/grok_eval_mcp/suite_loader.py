@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -34,9 +35,12 @@ def _as_optional_number(value: Any, field_name: str) -> float | None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise SuiteValidationError(f"Field '{field_name}' must be a number")
-    if value < 0:
+    num = float(value)
+    if not math.isfinite(num):
+        raise SuiteValidationError(f"Field '{field_name}' must be a finite number")
+    if num < 0:
         raise SuiteValidationError(f"Field '{field_name}' must be non-negative")
-    return float(value)
+    return num
 
 
 def _parse_assertions(raw: Any, case_id: str) -> AssertionSpec:
@@ -96,6 +100,7 @@ def _parse_assertions(raw: Any, case_id: str) -> AssertionSpec:
         regex=regex_list,
         enum_values=enum_values,
         max_latency_ms=_as_optional_number(raw.get("max_latency_ms"), f"{case_id}.max_latency_ms"),
+        max_ttft_ms=_as_optional_number(raw.get("max_ttft_ms"), f"{case_id}.max_ttft_ms"),
         max_cost_usd=_as_optional_number(raw.get("max_cost_usd"), f"{case_id}.max_cost_usd"),
         json_required=json_required,
     )
@@ -180,6 +185,9 @@ def validate_suite_dict(data: Any, source_path: str | None = None) -> EvalSuite:
                 mock_response=mock_resp,
                 mock_latency_ms=_as_optional_number(
                     raw_case.get("mock_latency_ms"), f"{case_id}.mock_latency_ms"
+                ),
+                mock_ttft_ms=_as_optional_number(
+                    raw_case.get("mock_ttft_ms"), f"{case_id}.mock_ttft_ms"
                 ),
                 mock_prompt_tokens=raw_case.get("mock_prompt_tokens"),
                 mock_completion_tokens=raw_case.get("mock_completion_tokens"),

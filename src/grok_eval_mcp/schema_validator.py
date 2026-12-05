@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -97,6 +98,8 @@ def evaluate_assertions(
     *,
     latency_ms: float | None = None,
     cost_usd: float | None = None,
+    ttft_ms: float | None = None,
+    require_ttft_if_budgeted: bool = False,
 ) -> ContractCheckResult:
     """Evaluate all configured assertions and return exact failure reasons."""
     failures: list[str] = []
@@ -154,6 +157,24 @@ def evaluate_assertions(
         if latency_ms > assertions.max_latency_ms:
             failures.append(
                 f"max_latency_ms: {latency_ms:.1f}ms exceeded budget {assertions.max_latency_ms:.1f}ms"
+            )
+
+    if assertions.max_ttft_ms is not None:
+        if ttft_ms is None:
+            if require_ttft_if_budgeted:
+                failures.append(
+                    "max_ttft_ms: TTFT was not measured (enable --stream to measure streaming TTFT)"
+                )
+        elif (
+            isinstance(ttft_ms, bool)
+            or not isinstance(ttft_ms, (int, float))
+            or not math.isfinite(ttft_ms)
+            or ttft_ms < 0
+        ):
+            failures.append("max_ttft_ms: invalid TTFT value")
+        elif ttft_ms > assertions.max_ttft_ms:
+            failures.append(
+                f"max_ttft_ms: {ttft_ms:.1f}ms exceeded budget {assertions.max_ttft_ms:.1f}ms"
             )
 
     if assertions.max_cost_usd is not None and cost_usd is not None:

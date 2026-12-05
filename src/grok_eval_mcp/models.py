@@ -74,6 +74,7 @@ class AssertionSpec:
     regex: list[str] = field(default_factory=list)
     enum_values: dict[str, list[Any]] = field(default_factory=dict)
     max_latency_ms: float | None = None
+    max_ttft_ms: float | None = None
     max_cost_usd: float | None = None
     json_required: bool = False
 
@@ -99,6 +100,7 @@ class EvalCase:
     assertions: AssertionSpec = field(default_factory=AssertionSpec)
     mock_response: str | None = None
     mock_latency_ms: float | None = None
+    mock_ttft_ms: float | None = None
     mock_prompt_tokens: int | None = None
     mock_completion_tokens: int | None = None
     tags: list[str] = field(default_factory=list)
@@ -134,6 +136,7 @@ class CaseResult:
     parsed_json: Any = None
     failures: list[str] = field(default_factory=list)
     error: str | None = None
+    ttft_ms: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -157,6 +160,8 @@ class SuiteReport:
     total_tokens: int
     estimated_cost_usd: float
     results: list[CaseResult] = field(default_factory=list)
+    p50_ttft_ms: float | None = None
+    p95_ttft_ms: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -169,6 +174,8 @@ class SuiteReport:
             "pass_rate": self.pass_rate,
             "p50_latency_ms": self.p50_latency_ms,
             "p95_latency_ms": self.p95_latency_ms,
+            "p50_ttft_ms": self.p50_ttft_ms,
+            "p95_ttft_ms": self.p95_ttft_ms,
             "total_prompt_tokens": self.total_prompt_tokens,
             "total_completion_tokens": self.total_completion_tokens,
             "total_tokens": self.total_tokens,

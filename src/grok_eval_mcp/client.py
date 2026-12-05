@@ -13,6 +13,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any, Callable, Protocol
 
+from grok_eval_mcp._version import __version__
 from grok_eval_mcp.models import EvalCase
 
 DEFAULT_XAI_BASE_URL = "https://api.x.ai/v1"
@@ -35,6 +36,7 @@ class ChatResponse:
     total_tokens: int
     latency_ms: float
     model: str
+    ttft_ms: float | None = None
 
 
 class CompletionClient(Protocol):
@@ -48,6 +50,7 @@ class CompletionClient(Protocol):
         suite_system_prompt: str | None = None,
         default_temperature: float = 0.0,
         default_max_tokens: int | None = None,
+        stream: bool = False,
     ) -> ChatResponse:
         ...
 
@@ -94,6 +97,7 @@ class GrokClient:
         allow_insecure_local: bool = False,
         opener: Callable[..., Any] | None = None,
         sleep_fn: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.perf_counter,
     ) -> None:
         resolved_key = api_key if api_key is not None else os.environ.get("XAI_API_KEY", "")
         if not resolved_key or not resolved_key.strip():
@@ -112,6 +116,7 @@ class GrokClient:
         self.backoff_seconds = max(0.0, backoff_seconds)
         self._opener = opener or urllib.request.urlopen
         self._sleep = sleep_fn
+        self._clock = clock
 
     def complete(
         self,
@@ -121,6 +126,7 @@ class GrokClient:
         suite_system_prompt: str | None = None,
         default_temperature: float = 0.0,
         default_max_tokens: int | None = None,
+        stream: bool = False,
     ) -> ChatResponse:
         messages: list[dict[str, str]] = []
         system_prompt = (
@@ -142,23 +148,30 @@ class GrokClient:
         }
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens
+        if stream:
+            payload["stream"] = True
+            payload["stream_options"] = {"include_usage": True}
 
         url = f"{self.base_url}/chat/completions"
         body = json.dumps(payload).encode("utf-8")
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self._api_key}",
-            "User-Agent": "grok-eval-mcp/0.1.0",
+            "User-Agent": f"grok-eval-mcp/{__version__}",
         }
+        if stream:
+            headers["Accept"] = "text/event-stream"
 
         last_error: str | None = None
         for attempt in range(self.max_retries + 1):
             req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-            start = time.perf_counter()
+            start = self._clock()
             try:
                 with self._opener(req, timeout=self.timeout_seconds) as resp:
+                    if stream:
+                        return self._parse_stream_response(resp, model=model, start=start)
                     raw = resp.read().decode("utf-8")
-                latency_ms = (time.perf_counter() - start) * 1000.0
+                latency_ms = (self._clock() - start) * 1000.0
                 return self._parse_response(raw, model=model, latency_ms=latency_ms)
             except urllib.error.HTTPError as exc:
                 err_body = ""
@@ -207,6 +220,77 @@ class GrokClient:
             total_tokens=total_tokens,
             latency_ms=round(latency_ms, 2),
             model=str(data.get("model") or model),
+            ttft_ms=None,
+        )
+
+    def _parse_stream_response(
+        self, resp: Any, *, model: str, start: float
+    ) -> ChatResponse:
+        content_parts: list[str] = []
+        ttft_ms: float | None = None
+        resolved_model = model
+        usage: dict[str, Any] = {}
+        chunk_count = 0
+
+        for raw_line in resp:
+            line = (
+                raw_line.decode("utf-8", errors="replace").strip()
+                if isinstance(raw_line, (bytes, bytearray))
+                else str(raw_line).strip()
+            )
+            if not line or line.startswith(":") or not line.startswith("data:"):
+                continue
+            data_str = line[5:].strip()
+            if not data_str:
+                continue
+            if data_str == "[DONE]":
+                break
+            try:
+                chunk = json.loads(data_str)
+            except json.JSONDecodeError as exc:
+                raise GrokClientError(
+                    redact_secret(
+                        f"Malformed SSE chunk from Grok API: {exc} ({data_str[:120]})",
+                        self._api_key,
+                    )
+                ) from None
+            if not isinstance(chunk, dict):
+                raise GrokClientError(
+                    redact_secret(
+                        f"Malformed SSE chunk from Grok API: expected object, got {type(chunk).__name__}",
+                        self._api_key,
+                    )
+                )
+            chunk_count += 1
+            if chunk.get("model"):
+                resolved_model = str(chunk["model"])
+            if isinstance(chunk.get("usage"), dict):
+                usage = chunk["usage"]
+            choices = chunk.get("choices")
+            if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                delta = choices[0].get("delta")
+                if isinstance(delta, dict):
+                    content = delta.get("content")
+                    if isinstance(content, str) and len(content) > 0:
+                        if ttft_ms is None:
+                            ttft_ms = (self._clock() - start) * 1000.0
+                        content_parts.append(content)
+
+        if chunk_count == 0:
+            raise GrokClientError("Empty or truncated SSE stream from Grok API")
+
+        latency_ms = (self._clock() - start) * 1000.0
+        prompt_tokens = int(usage.get("prompt_tokens") or 0)
+        completion_tokens = int(usage.get("completion_tokens") or 0)
+        total_tokens = int(usage.get("total_tokens") or (prompt_tokens + completion_tokens))
+        return ChatResponse(
+            text="".join(content_parts),
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
+            latency_ms=round(latency_ms, 2),
+            model=resolved_model,
+            ttft_ms=round(ttft_ms, 2) if ttft_ms is not None else None,
         )
 
 
@@ -235,6 +319,7 @@ class MockGrokClient:
         suite_system_prompt: str | None = None,
         default_temperature: float = 0.0,
         default_max_tokens: int | None = None,
+        stream: bool = False,
     ) -> ChatResponse:
         del suite_system_prompt, default_temperature, default_max_tokens
 
@@ -269,6 +354,15 @@ class MockGrokClient:
             if case.mock_completion_tokens is not None
             else max(8, len(text.split()) * 2)
         )
+        ttft_ms: float | None = None
+        if stream:
+            if case.mock_ttft_ms is not None:
+                ttft_ms = case.mock_ttft_ms
+            else:
+                ttft_ms = round(
+                    min(latency_ms, max(5.0, latency_ms * (0.25 + (digest % 20) / 100.0))),
+                    2,
+                )
         return ChatResponse(
             text=text,
             prompt_tokens=prompt_tokens,
@@ -276,4 +370,5 @@ class MockGrokClient:
             total_tokens=prompt_tokens + completion_tokens,
             latency_ms=latency_ms,
             model=model,
+            ttft_ms=ttft_ms,
         )

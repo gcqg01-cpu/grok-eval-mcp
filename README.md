@@ -6,9 +6,11 @@ Zero-dependency Python CLI and stdio **Model Context Protocol (MCP)** server for
 
 Prompt changes break production pipelines silently: a field switches from `int` to `str`, a fenced JSON block leaks prose, p95 latency creeps past an SLA, or a model swap triples token cost. `grok-eval-mcp` gives you:
 
-- **Deterministic contract assertions** (`required_keys`, `field_types`, `enum_values`, `contains`, `not_contains`, `regex`, `max_latency_ms`, `max_cost_usd`).
+- **Deterministic contract assertions** (`required_keys`, `field_types`, `enum_values`, `contains`, `not_contains`, `regex`, `max_latency_ms`, `max_ttft_ms`, `max_cost_usd`).
+- **Streaming TTFT (Time-To-First-Token) tracking (`--stream`)** via native SSE parsing in live mode and deterministic TTFT simulation in `--mock` mode, with fail-closed `max_ttft_ms` enforcement.
+- **Run-to-run regression diffing (`grok-eval diff` & `diff_eval_runs`)** comparing baseline vs candidate JSON reports across pass rate, p50/p95 latency, p50/p95 TTFT, token usage, and estimated cost with CI exit-code gates (`--fail-on-regression`).
 - **Offline CI mode (`--mock`)** so every PR validates suite structure and contract plumbing with zero API calls, plus **live Grok API mode** with HTTPS enforcement, retry backoff on `429/502/503/504`, and automatic secret redaction.
-- **Native stdio MCP server** exposing sandboxed tools (`list_eval_suites`, `validate_eval_suite`, `run_eval_suite`, `check_json_contract`) so Grok Build or any JSON-RPC 2.0 MCP client can run and inspect evaluations directly during coding sessions.
+- **Native stdio MCP server** exposing 5 sandboxed tools (`list_eval_suites`, `validate_eval_suite`, `run_eval_suite`, `check_json_contract`, `diff_eval_runs`) so Grok Build or any JSON-RPC 2.0 MCP client can run and compare evaluations directly during coding sessions.
 - **Zero mandatory runtime dependencies** — pure Python 3.10+ standard library (`urllib`, `json`, `concurrent.futures`, `argparse`).
 
 ## Installation
@@ -32,17 +34,26 @@ grok-eval init suites/my_suite.json
 # 2. Validate suite syntax and assertion schema statically
 grok-eval validate examples/coding_assistant_suite.json
 
-# 3. Run offline in CI / local dev with deterministic mock responses
-grok-eval run examples/coding_assistant_suite.json --mock --fail-under 1.0 --report report.md
+# 3. Run offline in CI / local dev with deterministic mock responses (add --stream for TTFT)
+grok-eval run examples/coding_assistant_suite.json --mock --stream --fail-under 1.0 --report report.md --json-out baseline.json
 
-# 4. Run live against xAI's Grok API
+# 4. Run live against xAI's Grok API with SSE streaming TTFT
 export XAI_API_KEY="<YOUR_XAI_API_KEY>"
 grok-eval run examples/structured_extraction_suite.yaml \
   --model grok-3-mini \
+  --stream \
   --workers 4 \
   --fail-under 1.0 \
   --report eval_report.md \
-  --json-out eval_report.json
+  --json-out candidate.json
+
+# 5. Compare two runs and fail CI on pass/latency/TTFT/cost regressions
+grok-eval diff baseline.json candidate.json \
+  --fail-on-regression \
+  --max-latency-regression-pct 15 \
+  --max-ttft-regression-pct 20 \
+  --max-cost-regression-pct 10 \
+  --report diff_report.md
 ```
 
 ### Environment Variables
@@ -84,8 +95,9 @@ Example MCP client configuration snippet:
 | :--- | :--- |
 | `list_eval_suites` | Discovers valid `.json`/`.yaml`/`.yml` suites inside the sandboxed workspace root (path traversal blocked). |
 | `validate_eval_suite` | Statically parses and validates a suite file inside the workspace. |
-| `run_eval_suite` | Executes a suite in `mock` or `live` mode and returns structured metrics + Markdown report. |
-| `check_json_contract` | Validates any raw model text (including fenced ```` ```json ```` blocks) against JSON schema, regex, substring, and budget assertions. |
+| `run_eval_suite` | Executes a suite in `mock` or `live` mode (with optional `stream: true` for TTFT) and returns structured metrics + Markdown report. |
+| `check_json_contract` | Validates any raw model text (including fenced ```` ```json ```` blocks) against JSON schema, regex, substring, TTFT, latency, and cost assertions. |
+| `diff_eval_runs` | Compares baseline and candidate JSON reports inside the sandboxed workspace and flags pass, latency, TTFT, and cost regressions. |
 
 ## Suite Format Reference
 
@@ -115,6 +127,7 @@ cases:
       not_contains: ["UNKNOWN"]
       regex: ["^\\{"]
       max_latency_ms: 4000
+      max_ttft_ms: 800
       max_cost_usd: 0.02
     mock_response: '{"service": "payments-api", "severity": "P1"}'
 ```

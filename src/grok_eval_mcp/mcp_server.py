@@ -8,8 +8,15 @@ import sys
 from pathlib import Path
 from typing import Any, TextIO
 
-from grok_eval_mcp import __version__
+from grok_eval_mcp._version import __version__
 from grok_eval_mcp.client import GrokClient, GrokClientError, MockGrokClient
+from grok_eval_mcp.diff import (
+    ReportDiffError,
+    diff_reports,
+    load_report_json,
+    render_diff_markdown,
+)
+from grok_eval_mcp.mcp_schemas import TOOL_DEFINITIONS
 from grok_eval_mcp.models import AssertionSpec
 from grok_eval_mcp.runner import render_markdown_report, run_suite
 from grok_eval_mcp.schema_validator import evaluate_assertions
@@ -44,98 +51,6 @@ class WorkspaceSandbox:
                 f"Access denied: path '{user_path}' escapes workspace root"
             ) from exc
         return candidate
-
-
-TOOL_DEFINITIONS: list[dict[str, Any]] = [
-    {
-        "name": "list_eval_suites",
-        "description": "Discover JSON/YAML evaluation suite files inside the sandboxed workspace.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "directory": {
-                    "type": "string",
-                    "description": "Relative directory inside the workspace (default: '.').",
-                    "default": ".",
-                }
-            },
-            "additionalProperties": False,
-        },
-    },
-    {
-        "name": "validate_eval_suite",
-        "description": "Parse and statically validate a JSON or YAML evaluation suite file.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "suite_path": {
-                    "type": "string",
-                    "description": "Path to the suite file inside the workspace.",
-                }
-            },
-            "required": ["suite_path"],
-            "additionalProperties": False,
-        },
-    },
-    {
-        "name": "run_eval_suite",
-        "description": "Execute an evaluation suite in mock or live Grok API mode and return metrics + Markdown report.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "suite_path": {
-                    "type": "string",
-                    "description": "Path to the suite file inside the workspace.",
-                },
-                "mode": {
-                    "type": "string",
-                    "enum": ["mock", "live"],
-                    "default": "mock",
-                    "description": "Execution mode: 'mock' (offline) or 'live' (requires XAI_API_KEY).",
-                },
-                "model": {
-                    "type": "string",
-                    "description": "Optional Grok model override (e.g. 'grok-3', 'grok-3-mini').",
-                },
-                "workers": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 16,
-                    "default": 4,
-                    "description": "Concurrency worker count.",
-                },
-            },
-            "required": ["suite_path"],
-            "additionalProperties": False,
-        },
-    },
-    {
-        "name": "check_json_contract",
-        "description": "Validate raw model output text against JSON schema, regex, substring, and budget assertions.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "response_text": {"type": "string"},
-                "required_keys": {"type": "array", "items": {"type": "string"}},
-                "field_types": {
-                    "type": "object",
-                    "additionalProperties": {"type": "string"},
-                },
-                "contains": {"type": "array", "items": {"type": "string"}},
-                "not_contains": {"type": "array", "items": {"type": "string"}},
-                "regex": {"type": "array", "items": {"type": "string"}},
-                "enum_values": {"type": "object"},
-                "json_required": {"type": "boolean", "default": False},
-                "max_latency_ms": {"type": "number"},
-                "max_cost_usd": {"type": "number"},
-                "latency_ms": {"type": "number"},
-                "cost_usd": {"type": "number"},
-            },
-            "required": ["response_text"],
-            "additionalProperties": False,
-        },
-    },
-]
 
 
 def _jsonrpc_result(req_id: Any, result: dict[str, Any]) -> dict[str, Any]:
@@ -213,6 +128,7 @@ class McpStdioServer:
             "validate_eval_suite": self._tool_validate_eval_suite,
             "run_eval_suite": self._tool_run_eval_suite,
             "check_json_contract": self._tool_check_json_contract,
+            "diff_eval_runs": self._tool_diff_eval_runs,
         }
         handler = handlers.get(tool_name)
         if handler is None:
@@ -221,7 +137,13 @@ class McpStdioServer:
         try:
             payload = handler(args)
             return _jsonrpc_result(req_id, _tool_result(payload, is_error=False))
-        except (WorkspaceSandboxError, SuiteValidationError, GrokClientError, ValueError) as exc:
+        except (
+            WorkspaceSandboxError,
+            SuiteValidationError,
+            GrokClientError,
+            ReportDiffError,
+            ValueError,
+        ) as exc:
             return _jsonrpc_result(
                 req_id,
                 _tool_result({"error": str(exc)}, is_error=True),
@@ -272,9 +194,19 @@ class McpStdioServer:
         if mode not in ("mock", "live"):
             raise ValueError(f"Invalid mode '{mode}'; expected 'mock' or 'live'")
         workers = int(args.get("workers", 4))
+        stream = args.get("stream", False)
+        if not isinstance(stream, bool):
+            raise ValueError("'stream' must be a boolean")
         model = args.get("model")
         client = MockGrokClient() if mode == "mock" else GrokClient()
-        report = run_suite(suite, client, model=model, mode=mode, workers=workers)
+        report = run_suite(
+            suite,
+            client,
+            model=model,
+            mode=mode,
+            workers=workers,
+            stream=stream,
+        )
         return {
             "summary": report.to_dict(),
             "markdown": render_markdown_report(report),
@@ -292,6 +224,7 @@ class McpStdioServer:
             regex=list(args.get("regex") or []),
             enum_values=dict(args.get("enum_values") or {}),
             max_latency_ms=args.get("max_latency_ms"),
+            max_ttft_ms=args.get("max_ttft_ms"),
             max_cost_usd=args.get("max_cost_usd"),
             json_required=bool(args.get("json_required", False)),
         )
@@ -300,11 +233,33 @@ class McpStdioServer:
             spec,
             latency_ms=args.get("latency_ms"),
             cost_usd=args.get("cost_usd"),
+            ttft_ms=args.get("ttft_ms"),
         )
         return {
             "passed": result.passed,
             "failures": result.failures,
             "parsed_json": result.parsed_json,
+        }
+
+    def _tool_diff_eval_runs(self, args: dict[str, Any]) -> dict[str, Any]:
+        baseline_path = self.sandbox.resolve_path(str(args.get("baseline_path", "")))
+        candidate_path = self.sandbox.resolve_path(str(args.get("candidate_path", "")))
+        allow_mismatch = args.get("allow_suite_mismatch", False)
+        if not isinstance(allow_mismatch, bool):
+            raise ValueError("'allow_suite_mismatch' must be a boolean")
+        baseline = load_report_json(baseline_path)
+        candidate = load_report_json(candidate_path)
+        diff = diff_reports(
+            baseline,
+            candidate,
+            allow_suite_mismatch=allow_mismatch,
+            max_latency_regression_pct=args.get("max_latency_regression_pct"),
+            max_ttft_regression_pct=args.get("max_ttft_regression_pct"),
+            max_cost_regression_pct=args.get("max_cost_regression_pct"),
+        )
+        return {
+            "diff": diff.to_dict(),
+            "markdown": render_diff_markdown(diff),
         }
 
     def serve(self, input_stream: TextIO, output_stream: TextIO) -> None:
