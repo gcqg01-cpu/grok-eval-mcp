@@ -15,10 +15,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -34,5 +34,7 @@ jobs:
         run: |
           grok-eval validate examples/coding_assistant_suite.json
           grok-eval validate examples/structured_extraction_suite.yaml
-          grok-eval run examples/coding_assistant_suite.json --mock --fail-under 1.0
-          grok-eval run examples/structured_extraction_suite.yaml --mock --fail-under 1.0
+          grok-eval run examples/coding_assistant_suite.json --mock --stream --fail-under 1.0 --json-out /tmp/eval_base.json
+          grok-eval run examples/coding_assistant_suite.json --mock --stream --model grok-4-fast --fail-under 1.0 --json-out /tmp/eval_cand.json
+          grok-eval diff /tmp/eval_base.json /tmp/eval_cand.json --fail-on-regression
+          grok-eval run examples/structured_extraction_suite.yaml --mock --stream --fail-under 1.0
