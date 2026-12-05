@@ -1,0 +1,62 @@
+{
+  "name": "coding-assistant-contracts",
+  "description": "Regression suite verifying structured code review, SQL safety, and patch summaries from Grok.",
+  "default_model": "grok-3",
+  "system_prompt": "You are a precise software engineering assistant. Follow the requested output format strictly.",
+  "temperature": 0.0,
+  "cases": [
+    {
+      "id": "pr_review_json",
+      "prompt": "Review this diff: `query = f\"SELECT * FROM users WHERE id = {user_id}\"`. Return JSON with keys: severity (low|medium|high|critical), category, fix_summary, safe_snippet.",
+      "assertions": {
+        "required_keys": ["severity", "category", "fix_summary", "safe_snippet"],
+        "field_types": {
+          "severity": "str",
+          "category": "str",
+          "fix_summary": "str",
+          "safe_snippet": "str"
+        },
+        "enum_values": {
+          "severity": ["high", "critical"]
+        },
+        "contains": ["parameterized"],
+        "not_contains": ["ignore this"],
+        "max_latency_ms": 5000,
+        "max_cost_usd": 0.05
+      },
+      "mock_response": "```json\n{\"severity\": \"critical\", \"category\": \"sql_injection\", \"fix_summary\": \"Use parameterized query placeholders instead of f-string interpolation.\", \"safe_snippet\": \"cursor.execute('SELECT id, email FROM users WHERE id = %s', (user_id,))\"}\n```",
+      "mock_latency_ms": 48.0,
+      "tags": ["security", "json"]
+    },
+    {
+      "id": "complexity_classification",
+      "prompt": "Classify the time and space complexity of merge sort. Return JSON with keys: algorithm, time_complexity, space_complexity, stable (bool).",
+      "assertions": {
+        "required_keys": ["algorithm", "time_complexity", "space_complexity", "stable"],
+        "field_types": {
+          "algorithm": "str",
+          "time_complexity": "str",
+          "space_complexity": "str",
+          "stable": "bool"
+        },
+        "regex": ["O\\(n\\s*log\\s*n\\)", "O\\(n\\)"],
+        "max_latency_ms": 4000
+      },
+      "mock_response": "{\"algorithm\": \"merge_sort\", \"time_complexity\": \"O(n log n)\", \"space_complexity\": \"O(n)\", \"stable\": true}",
+      "mock_latency_ms": 34.5,
+      "tags": ["algorithms", "json"]
+    },
+    {
+      "id": "git_commit_message",
+      "prompt": "Write a single-line Conventional Commit title for adding retry backoff on HTTP 429 in the HTTP client.",
+      "assertions": {
+        "regex": ["^(feat|fix|refactor)(\\([a-z0-9_-]+\\))?:\\s+.+"],
+        "not_contains": ["WIP", "TODO"],
+        "max_latency_ms": 3000
+      },
+      "mock_response": "feat(client): add exponential backoff retry for HTTP 429 responses",
+      "mock_latency_ms": 29.0,
+      "tags": ["text"]
+    }
+  ]
+}

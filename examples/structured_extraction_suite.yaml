@@ -1,0 +1,42 @@
+name: structured-extraction-suite
+description: Evaluates entity extraction, typed fields, and enum discipline on noisy operational text.
+default_model: grok-3-mini
+system_prompt: Extract structured fields as strict JSON. Do not invent values not present in the input.
+temperature: 0.0
+cases:
+  - id: incident_alert_parse
+    prompt: "Extract service, region, severity, error_rate_pct (float), and impacted_endpoints (list) from: 'Alert: payments-api in us-east-1 hit 4.75% 5xx rate on /v1/charge and /v1/refund. Marked P1.'"
+    assertions:
+      required_keys: [service, region, severity, error_rate_pct, impacted_endpoints]
+      field_types:
+        service: str
+        region: str
+        severity: str
+        error_rate_pct: float
+        impacted_endpoints: list
+      enum_values:
+        severity: [P0, P1, P2, P3]
+      max_latency_ms: 4000
+      max_cost_usd: 0.02
+    mock_response: '{"service": "payments-api", "region": "us-east-1", "severity": "P1", "error_rate_pct": 4.75, "impacted_endpoints": ["/v1/charge", "/v1/refund"]}'
+    mock_latency_ms: 41.2
+    tags: [extraction, incidents]
+
+  - id: invoice_line_extract
+    prompt: "Extract vendor, invoice_number, currency, total_amount (float), and line_count (int) from: 'Northwind Cloud Ltd — Invoice INV-2026-0842 — 3 items — Total: 1240.50 USD.'"
+    assertions:
+      required_keys: [vendor, invoice_number, currency, total_amount, line_count]
+      field_types:
+        vendor: str
+        invoice_number: str
+        currency: str
+        total_amount: float
+        line_count: int
+      enum_values:
+        currency: [USD, EUR, GBP]
+      regex:
+        - "INV-2026-0842"
+      max_latency_ms: 4000
+    mock_response: '{"vendor": "Northwind Cloud Ltd", "invoice_number": "INV-2026-0842", "currency": "USD", "total_amount": 1240.5, "line_count": 3}'
+    mock_latency_ms: 36.8
+    tags: [extraction, finance]
